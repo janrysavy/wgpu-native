@@ -416,6 +416,33 @@ fn return_features(native: &mut native::WGPUSupportedFeatures, features: wgt::Fe
     mem::forget(temp);
 }
 
+fn presentation_timestamp(time: wgt::PresentationTimestamp) -> native::WGPUPresentationTimestamp {
+    native::WGPUPresentationTimestamp {
+        nanoseconds: time.0.try_into().unwrap_or(u64::MAX),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn presentation_timestamp_rejects_unrepresentable_samples() {
+    let ns = |time| presentation_timestamp(wgt::PresentationTimestamp(time)).nanoseconds;
+    assert_eq!(ns(0), 0);
+    assert_eq!(ns(u128::from(u64::MAX) - 1), u64::MAX - 1);
+    assert_eq!(ns(1 << 64), u64::MAX);
+    assert_eq!(
+        presentation_timestamp(wgt::PresentationTimestamp::INVALID_TIMESTAMP).nanoseconds,
+        u64::MAX
+    );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wgpuAdapterGetPresentationTimestamp(
+    adapter: native::WGPUAdapter,
+) -> native::WGPUPresentationTimestamp {
+    let adapter = adapter.as_ref().expect("invalid adapter");
+    presentation_timestamp(adapter.resource.get_presentation_timestamp())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn wgpuAdapterGetLimits(
     adapter: native::WGPUAdapter,

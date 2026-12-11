@@ -1286,6 +1286,15 @@ typedef struct WGPUNativeLimits
  */
 typedef uint64_t WGPUSubmissionIndex;
 
+/**
+ * Adapter clock sample in nanoseconds. Compare samples from the same
+ * adapter only. UINT64_MAX means unavailable or outside the C range.
+ * This is neither a measured display time nor a GPU work duration.
+ */
+typedef struct WGPUPresentationTimestamp {
+    uint64_t nanoseconds;
+} WGPUPresentationTimestamp WGPU_STRUCTURE_ATTRIBUTE;
+
 typedef struct WGPUShaderDefine
 {
     WGPUStringView name;
@@ -1544,6 +1553,7 @@ extern "C"
 {
 #endif
 
+    WGPUPresentationTimestamp wgpuAdapterGetPresentationTimestamp(WGPUAdapter adapter);
     void wgpuGenerateReport(WGPUInstance instance, WGPUGlobalReport *report);
     size_t wgpuInstanceEnumerateAdapters(WGPUInstance instance, WGPU_NULLABLE WGPUInstanceEnumerateAdapterOptions const *options, WGPUAdapter *adapters);
 
