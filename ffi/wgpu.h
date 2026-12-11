@@ -43,6 +43,7 @@ typedef enum WGPUNativeSType
     WGPUSType_SurfaceSourceOhosNativeWindow = 0x0003000C,
     /** Identifies @ref WGPUDeviceMemoryHintExtras. */
     WGPUSType_DeviceMemoryHintExtras = 0x0003F001,
+    WGPUSType_ExperimentalFeatures = 0x0003F002,
     WGPUNativeSType_Force32 = 0x7FFFFFFF
 } WGPUNativeSType;
 
@@ -641,7 +642,7 @@ typedef enum WGPUNativeFeature
     // TODO: not implemented yet, see https://github.com/gfx-rs/wgpu/issues/7149
     // WGPUNativeFeature_UniformBufferBindingArrays = 0x00030031,
     // TODO: requires wgpu.h api change
-    // WGPUNativeFeature_MeshShader = 0x00030032,
+    WGPUNativeFeature_ExperimentalMeshShader = 0x00030032,
     // WGPUNativeFeature_RayHitVertexReturn = 0x00030033,
     // WGPUNativeFeature_MeshShaderMultiview = 0x00030034,
     // WGPUNativeFeature_ExtendedAccelerationStructureVertexFormats = 0x00030035,
@@ -1548,10 +1549,50 @@ typedef struct WGPUSamplerDescriptorExtras {
     WGPUSamplerBorderColor samplerBorderColor;
 } WGPUSamplerDescriptorExtras WGPU_STRUCTURE_ATTRIBUTE;
 
+/**
+ * Chain on WGPUDeviceDescriptor. Disabled by default. By enabling this
+ * extension the caller accepts wgpu's ExperimentalFeatures safety contract:
+ * experimental APIs can contain bugs causing undefined behavior even for
+ * otherwise valid input. Report any such bugs to the wgpu project.
+ * This opt-in applies to every requested experimental feature, including
+ * ray queries and cooperative matrices. It does not request any features.
+ * Features must still be individually requested and supported.
+ */
+typedef struct WGPUExperimentalFeatures {
+    WGPUChainedStruct chain;
+    WGPUBool enabled;
+} WGPUExperimentalFeatures WGPU_STRUCTURE_ATTRIBUTE;
+
+static const WGPUShaderStage WGPUShaderStage_Task = 0x0000000100000000ULL;
+static const WGPUShaderStage WGPUShaderStage_Mesh = 0x0000000200000000ULL;
+
+/** Task and mesh stages use the standard programmable stage layout. */
+typedef WGPUComputeState WGPUTaskState;
+typedef WGPUComputeState WGPUMeshState;
+
+typedef struct WGPUMeshPipelineDescriptor {
+    WGPUChainedStruct *nextInChain;
+    WGPUStringView label;
+    WGPU_NULLABLE WGPUPipelineLayout layout;
+    WGPU_NULLABLE WGPUTaskState const *task;
+    WGPUMeshState mesh;
+    WGPUPrimitiveState primitive;
+    WGPU_NULLABLE WGPUDepthStencilState const *depthStencil;
+    WGPUMultisampleState multisample;
+    WGPU_NULLABLE WGPUFragmentState const *fragment;
+} WGPUMeshPipelineDescriptor WGPU_STRUCTURE_ATTRIBUTE;
+
 #ifdef __cplusplus
 extern "C"
 {
 #endif
+
+    /** Returns NULL on missing stage objects, arrays or invalid extension chains. */
+    WGPU_NULLABLE WGPURenderPipeline wgpuDeviceCreateMeshPipeline(WGPUDevice device, WGPUMeshPipelineDescriptor const *descriptor);
+    void wgpuRenderPassEncoderDrawMeshTasks(WGPURenderPassEncoder pass, uint32_t x, uint32_t y, uint32_t z);
+    void wgpuRenderPassEncoderDrawMeshTasksIndirect(WGPURenderPassEncoder pass, WGPUBuffer buffer, uint64_t offset);
+    void wgpuRenderPassEncoderMultiDrawMeshTasksIndirect(WGPURenderPassEncoder pass, WGPUBuffer buffer, uint64_t offset, uint32_t count);
+    void wgpuRenderPassEncoderMultiDrawMeshTasksIndirectCount(WGPURenderPassEncoder pass, WGPUBuffer buffer, uint64_t offset, WGPUBuffer countBuffer, uint64_t countOffset, uint32_t maxCount);
 
     WGPUPresentationTimestamp wgpuAdapterGetPresentationTimestamp(WGPUAdapter adapter);
     void wgpuGenerateReport(WGPUInstance instance, WGPUGlobalReport *report);

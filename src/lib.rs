@@ -527,6 +527,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
                     [
                         native::WGPUSType_DeviceExtras,
                         native::WGPUSType_DeviceMemoryHintExtras,
+                        native::WGPUSType_ExperimentalFeatures,
                     ],
                 )?;
                 if let Some(limits) = descriptor.requiredLimits.as_ref() {
@@ -534,7 +535,8 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
                 }
                 follow_chain!(
                     map_device_descriptor((descriptor, base_limits),
-                    WGPUSType_DeviceMemoryHintExtras => native::WGPUDeviceMemoryHintExtras)
+                    WGPUSType_DeviceMemoryHintExtras => native::WGPUDeviceMemoryHintExtras,
+                    WGPUSType_ExperimentalFeatures => native::WGPUExperimentalFeatures)
                 )
                 .map_err(|feature| format!("Unsupported required feature {feature:#x}"))
             })();
@@ -1737,80 +1739,212 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
     device: native::WGPUDevice,
     descriptor: Option<&native::WGPURenderPipelineDescriptor>,
 ) -> native::WGPURenderPipeline {
-    let (device_resource, context) = {
-        let device = device.as_ref().expect("invalid device");
-        (device.resource.clone(), &device.context)
-    };
+    let device = device.as_ref().expect("invalid device");
     let descriptor = descriptor.expect("invalid descriptor");
+    let vertex = wgc::pipeline::VertexState {
+        stage: wgc::pipeline::ProgrammableStageDescriptor {
+            module: descriptor
+                .vertex
+                .module
+                .as_ref()
+                .expect("invalid vertex shader module for vertex state")
+                .resource
+                .clone(),
+            entry_point: string_view_into_label(descriptor.vertex.entryPoint),
+            constants: make_slice(descriptor.vertex.constants, descriptor.vertex.constantCount)
+                .iter()
+                .map(|entry| {
+                    (
+                        string_view_into_str(entry.key).unwrap_or("").to_string(),
+                        entry.value,
+                    )
+                })
+                .collect(),
+            // TODO(wgpu.h)
+            zero_initialize_workgroup_memory: false,
+        },
+        buffers: Cow::Owned(
+            make_slice(descriptor.vertex.buffers, descriptor.vertex.bufferCount)
+                .iter()
+                .map(|buffer| {
+                    if buffer.stepMode == native::WGPUVertexStepMode_Undefined
+                        && buffer.attributeCount == 0
+                    {
+                        return None;
+                    }
+                    Some(wgc::pipeline::VertexBufferLayout {
+                        array_stride: buffer.arrayStride,
+                        step_mode: match buffer.stepMode {
+                            native::WGPUVertexStepMode_Undefined if buffer.attributeCount > 0 => {
+                                wgt::VertexStepMode::Vertex
+                            }
+                            native::WGPUVertexStepMode_Vertex => wgt::VertexStepMode::Vertex,
+                            native::WGPUVertexStepMode_Instance => wgt::VertexStepMode::Instance,
+                            _ => panic!("invalid vertex step mode for vertex buffer layout"),
+                        },
+                        attributes: Cow::Owned(
+                            make_slice(buffer.attributes, buffer.attributeCount)
+                                .iter()
+                                .map(|attribute| wgt::VertexAttribute {
+                                    format: conv::map_vertex_format(attribute.format)
+                                        .expect("invalid vertex format for vertex attribute"),
+                                    offset: attribute.offset,
+                                    shader_location: attribute.shaderLocation,
+                                })
+                                .collect(),
+                        ),
+                    })
+                })
+                .collect(),
+        ),
+    };
+    create_graphics_pipeline(
+        device,
+        descriptor.label,
+        descriptor.layout,
+        wgc::pipeline::RenderPipelineVertexProcessor::Vertex(vertex),
+        &descriptor.primitive,
+        descriptor.depthStencil.as_ref(),
+        &descriptor.multisample,
+        descriptor.fragment.as_ref(),
+    )
+}
 
-    let desc = wgc::pipeline::RenderPipelineDescriptor {
-        label: string_view_into_label(descriptor.label),
-        layout: descriptor.layout.as_ref().map(|v| v.resource.clone()),
-        vertex: wgc::pipeline::VertexState {
-            stage: wgc::pipeline::ProgrammableStageDescriptor {
-                module: descriptor
-                    .vertex
-                    .module
-                    .as_ref()
-                    .expect("invalid vertex shader module for vertex state")
-                    .resource
-                    .clone(),
-                entry_point: string_view_into_label(descriptor.vertex.entryPoint),
-                constants: make_slice(descriptor.vertex.constants, descriptor.vertex.constantCount)
-                    .iter()
-                    .map(|entry| {
-                        (
-                            string_view_into_str(entry.key).unwrap_or("").to_string(),
-                            entry.value,
-                        )
-                    })
-                    .collect(),
-                // TODO(wgpu.h)
-                zero_initialize_workgroup_memory: false,
-            },
-            buffers: Cow::Owned(
-                make_slice(descriptor.vertex.buffers, descriptor.vertex.bufferCount)
-                    .iter()
-                    .map(|buffer| {
-                        if buffer.stepMode == native::WGPUVertexStepMode_Undefined
-                            && buffer.attributeCount == 0
-                        {
-                            return None;
-                        }
-                        Some(wgc::pipeline::VertexBufferLayout {
-                            array_stride: buffer.arrayStride,
-                            step_mode: match buffer.stepMode {
-                                native::WGPUVertexStepMode_Undefined
-                                    if buffer.attributeCount > 0 =>
-                                {
-                                    wgt::VertexStepMode::Vertex
-                                }
-                                native::WGPUVertexStepMode_Vertex => wgt::VertexStepMode::Vertex,
-                                native::WGPUVertexStepMode_Instance => {
-                                    wgt::VertexStepMode::Instance
-                                }
-                                _ => panic!("invalid vertex step mode for vertex buffer layout"),
-                            },
-                            attributes: Cow::Owned(
-                                make_slice(buffer.attributes, buffer.attributeCount)
-                                    .iter()
-                                    .map(|attribute| wgt::VertexAttribute {
-                                        format: conv::map_vertex_format(attribute.format)
-                                            .expect("invalid vertex format for vertex attribute"),
-                                        offset: attribute.offset,
-                                        shader_location: attribute.shaderLocation,
-                                    })
-                                    .collect(),
-                            ),
-                        })
-                    })
-                    .collect(),
-            ),
-        },
+// The C caller supplies valid pointed-to objects and valid enum values. Check
+// nullable arrays, unsupported chains and required stages before conversion.
+unsafe fn validate_mesh_pipeline(
+    desc: &native::WGPUMeshPipelineDescriptor,
+) -> Result<(), &'static str> {
+    unsafe fn check_array<'a, T>(data: *const T, count: usize) -> Result<&'a [T], &'static str> {
+        if count > isize::MAX as usize / size_of::<T>() || (count != 0 && data.is_null()) {
+            return Err("Missing or oversized mesh pipeline descriptor array");
+        }
+        Ok(make_slice(data, count))
+    }
+    unsafe fn check_stage(
+        module: native::WGPUShaderModule,
+        chain: *const native::WGPUChainedStruct,
+        data: *const native::WGPUConstantEntry,
+        count: usize,
+    ) -> Result<(), &'static str> {
+        if module.is_null() {
+            return Err("Missing shader module in mesh pipeline");
+        }
+        validate_chain(chain, [])?;
+        for entry in check_array(data, count)? {
+            validate_chain(entry.nextInChain, [])?;
+        }
+        Ok(())
+    }
+    validate_chain(desc.nextInChain, [])?;
+    validate_chain(
+        desc.primitive.nextInChain,
+        [native::WGPUSType_PrimitiveStateExtras],
+    )?;
+    validate_chain(desc.multisample.nextInChain, [])?;
+    if let Some(depth) = desc.depthStencil.as_ref() {
+        validate_chain(depth.nextInChain, [])?;
+        let format = conv::map_texture_format(depth.format).ok_or("Missing depth format")?;
+        if (texture_format_has_depth(format)
+            && depth.depthWriteEnabled == native::WGPUOptionalBool_Undefined)
+            || (!texture_format_has_depth(format)
+                && depth.depthWriteEnabled == native::WGPUOptionalBool_True)
+        {
+            return Err("Inconsistent depth write setting for mesh pipeline");
+        }
+    }
+    for stage in std::iter::once(&desc.mesh).chain(desc.task.as_ref()) {
+        check_stage(
+            stage.module,
+            stage.nextInChain,
+            stage.constants,
+            stage.constantCount,
+        )?;
+    }
+    if let Some(fragment) = desc.fragment.as_ref() {
+        check_stage(
+            fragment.module,
+            fragment.nextInChain,
+            fragment.constants,
+            fragment.constantCount,
+        )?;
+        for target in check_array(fragment.targets, fragment.targetCount)? {
+            validate_chain(target.nextInChain, [])?;
+            if from_u64_bits::<wgt::ColorWrites>(target.writeMask).is_none() {
+                return Err("Invalid mesh pipeline color write mask");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wgpuDeviceCreateMeshPipeline(
+    device: native::WGPUDevice,
+    descriptor: Option<&native::WGPUMeshPipelineDescriptor>,
+) -> native::WGPURenderPipeline {
+    let device = device.as_ref().expect("invalid device");
+    let Some(descriptor) = descriptor else {
+        return std::ptr::null();
+    };
+    let task = descriptor.task.as_ref();
+    if let Err(message) = validate_mesh_pipeline(descriptor) {
+        device.resource.error_sink().handle_error_nolabel(
+            DescriptorError(message.into()),
+            "wgpuDeviceCreateMeshPipeline",
+        );
+        return std::ptr::null();
+    }
+    let map = |stage: &native::WGPUComputeState| wgc::pipeline::ProgrammableStageDescriptor {
+        module: stage.module.as_ref().unwrap().resource.clone(),
+        entry_point: string_view_into_label(stage.entryPoint),
+        constants: make_slice(stage.constants, stage.constantCount)
+            .iter()
+            .map(|constant| {
+                (
+                    string_view_into_str(constant.key).unwrap_or("").to_string(),
+                    constant.value,
+                )
+            })
+            .collect(),
+        zero_initialize_workgroup_memory: true,
+    };
+    let task = task.map(|desc| wgc::pipeline::TaskState { stage: map(desc) });
+    let mesh = wgc::pipeline::MeshState {
+        stage: map(&descriptor.mesh),
+    };
+    create_graphics_pipeline(
+        device,
+        descriptor.label,
+        descriptor.layout,
+        wgc::pipeline::RenderPipelineVertexProcessor::Mesh(task, mesh),
+        &descriptor.primitive,
+        descriptor.depthStencil.as_ref(),
+        &descriptor.multisample,
+        descriptor.fragment.as_ref(),
+    )
+}
+
+// The vertex processor is the only difference between the two pipeline kinds.
+#[allow(clippy::too_many_arguments)]
+unsafe fn create_graphics_pipeline(
+    device: &WGPUDeviceImpl,
+    label: native::WGPUStringView,
+    layout: native::WGPUPipelineLayout,
+    vertex: wgc::pipeline::RenderPipelineVertexProcessor<'_>,
+    primitive: &native::WGPUPrimitiveState,
+    depth_stencil: Option<&native::WGPUDepthStencilState>,
+    multisample: &native::WGPUMultisampleState,
+    fragment: Option<&native::WGPUFragmentState>,
+) -> native::WGPURenderPipeline {
+    let desc = wgc::pipeline::GeneralRenderPipelineDescriptor {
+        label: string_view_into_label(label),
+        layout: layout.as_ref().map(|v| v.resource.clone()),
+        vertex,
         primitive: {
-            follow_chain!(map_primitive_state((descriptor.primitive), WGPUSType_PrimitiveStateExtras => native::WGPUPrimitiveStateExtras))
+            follow_chain!(map_primitive_state((*primitive), WGPUSType_PrimitiveStateExtras => native::WGPUPrimitiveStateExtras))
         },
-        depth_stencil: descriptor.depthStencil.as_ref().map(|desc| {
+        depth_stencil: depth_stencil.map(|desc| {
             let format = conv::map_texture_format(desc.format)
                 .expect("invalid texture format for depth stencil state");
 
@@ -1846,65 +1980,60 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderPipeline(
             }
         }),
         multisample: wgt::MultisampleState {
-            count: descriptor.multisample.count,
-            mask: descriptor.multisample.mask as u64,
-            alpha_to_coverage_enabled: descriptor.multisample.alphaToCoverageEnabled != 0,
+            count: multisample.count,
+            mask: multisample.mask as u64,
+            alpha_to_coverage_enabled: multisample.alphaToCoverageEnabled != 0,
         },
-        fragment: descriptor
-            .fragment
-            .as_ref()
-            .map(|fragment| wgc::pipeline::FragmentState {
-                stage: wgc::pipeline::ProgrammableStageDescriptor {
-                    module: fragment
-                        .module
-                        .as_ref()
-                        .expect("invalid fragment shader module for render pipeline descriptor")
-                        .resource
-                        .clone(),
-                    entry_point: string_view_into_label(fragment.entryPoint),
-                    constants: make_slice(fragment.constants, fragment.constantCount)
-                        .iter()
-                        .map(|entry| {
-                            (
-                                string_view_into_str(entry.key).unwrap_or("").to_string(),
-                                entry.value,
-                            )
+        fragment: fragment.map(|fragment| wgc::pipeline::FragmentState {
+            stage: wgc::pipeline::ProgrammableStageDescriptor {
+                module: fragment
+                    .module
+                    .as_ref()
+                    .expect("invalid fragment shader module for render pipeline descriptor")
+                    .resource
+                    .clone(),
+                entry_point: string_view_into_label(fragment.entryPoint),
+                constants: make_slice(fragment.constants, fragment.constantCount)
+                    .iter()
+                    .map(|entry| {
+                        (
+                            string_view_into_str(entry.key).unwrap_or("").to_string(),
+                            entry.value,
+                        )
+                    })
+                    .collect(),
+                // TODO(wgpu.h)
+                zero_initialize_workgroup_memory: false,
+            },
+            targets: Cow::Owned(
+                make_slice(fragment.targets, fragment.targetCount)
+                    .iter()
+                    .map(|color_target| {
+                        conv::map_texture_format(color_target.format).map(|format| {
+                            wgt::ColorTargetState {
+                                format,
+                                blend: color_target.blend.as_ref().map(|blend| wgt::BlendState {
+                                    color: conv::map_blend_component(blend.color),
+                                    alpha: conv::map_blend_component(blend.alpha),
+                                }),
+                                write_mask: from_u64_bits(color_target.writeMask).unwrap(),
+                            }
                         })
-                        .collect(),
-                    // TODO(wgpu.h)
-                    zero_initialize_workgroup_memory: false,
-                },
-                targets: Cow::Owned(
-                    make_slice(fragment.targets, fragment.targetCount)
-                        .iter()
-                        .map(|color_target| {
-                            conv::map_texture_format(color_target.format).map(|format| {
-                                wgt::ColorTargetState {
-                                    format,
-                                    blend: color_target.blend.as_ref().map(|blend| {
-                                        wgt::BlendState {
-                                            color: conv::map_blend_component(blend.color),
-                                            alpha: conv::map_blend_component(blend.alpha),
-                                        }
-                                    }),
-                                    write_mask: from_u64_bits(color_target.writeMask).unwrap(),
-                                }
-                            })
-                        })
-                        .collect(),
-                ),
-            }),
+                    })
+                    .collect(),
+            ),
+        }),
         // TODO(wgpu.h)
         multiview_mask: None,
         // TODO(wgpu.h)
         cache: None,
     };
 
-    let render_pipeline_resource = device_resource.create_render_pipeline(desc.into());
+    let render_pipeline_resource = device.resource.create_render_pipeline(desc);
 
     Arc::into_raw(Arc::new(WGPURenderPipelineImpl {
-        _report: context.reports.track(report::Kind::RenderPipeline),
-        context: context.clone(),
+        _report: device.context.reports.track(report::Kind::RenderPipeline),
+        context: device.context.clone(),
         resource: render_pipeline_resource,
     }))
 }
@@ -2901,6 +3030,104 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderBeginOcclusionQuery(
     let mut encoder = pass.encoder.lock();
 
     encoder.begin_occlusion_query(query_index);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wgpuRenderPassEncoderDrawMeshTasks(
+    pass: native::WGPURenderPassEncoder,
+    x: u32,
+    y: u32,
+    z: u32,
+) {
+    pass.as_ref()
+        .expect("invalid render pass")
+        .encoder
+        .lock()
+        .draw_mesh_tasks(x, y, z);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wgpuRenderPassEncoderDrawMeshTasksIndirect(
+    pass: native::WGPURenderPassEncoder,
+    buffer: native::WGPUBuffer,
+    offset: u64,
+) {
+    pass.as_ref()
+        .expect("invalid render pass")
+        .encoder
+        .lock()
+        .draw_mesh_tasks_indirect(
+            buffer.as_ref().expect("invalid buffer").resource.clone(),
+            offset,
+        );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wgpuRenderPassEncoderMultiDrawMeshTasksIndirect(
+    pass: native::WGPURenderPassEncoder,
+    buffer: native::WGPUBuffer,
+    offset: u64,
+    count: u32,
+) {
+    pass.as_ref()
+        .expect("invalid render pass")
+        .encoder
+        .lock()
+        .multi_draw_mesh_tasks_indirect(
+            buffer.as_ref().expect("invalid buffer").resource.clone(),
+            offset,
+            count,
+        );
+}
+
+// Core 31.0.1 checks the indirect offset and count bounds but does not
+// reject an unaligned count word before passing it on to Vulkan.
+fn valid_count_offset(
+    pass: &WGPURenderPassEncoderImpl,
+    offset: u64,
+    operation: &'static str,
+) -> bool {
+    if offset.is_multiple_of(4) {
+        return true;
+    }
+    let device = pass.encoder.lock().device().clone();
+    device.error_sink().handle_error_nolabel(
+        DescriptorError(format!(
+            "Indirect count buffer offset {offset} must be a multiple of 4"
+        )),
+        operation,
+    );
+    false
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wgpuRenderPassEncoderMultiDrawMeshTasksIndirectCount(
+    pass: native::WGPURenderPassEncoder,
+    buffer: native::WGPUBuffer,
+    offset: u64,
+    count_buffer: native::WGPUBuffer,
+    count_offset: u64,
+    max_count: u32,
+) {
+    let pass = pass.as_ref().expect("invalid render pass");
+    if !valid_count_offset(
+        pass,
+        count_offset,
+        "wgpuRenderPassEncoderMultiDrawMeshTasksIndirectCount",
+    ) {
+        return;
+    }
+    pass.encoder.lock().multi_draw_mesh_tasks_indirect_count(
+        buffer.as_ref().expect("invalid buffer").resource.clone(),
+        offset,
+        count_buffer
+            .as_ref()
+            .expect("invalid count buffer")
+            .resource
+            .clone(),
+        count_offset,
+        max_count,
+    );
 }
 
 #[no_mangle]
@@ -3915,6 +4142,14 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderMultiDrawIndirectCount(
     max_count: u32,
 ) {
     let pass = pass.as_ref().expect("invalid render pass");
+    if !valid_count_offset(
+        pass,
+        count_buffer_offset,
+        "wgpuRenderPassEncoderMultiDrawIndirectCount",
+    ) {
+        return;
+    }
+
     let buffer_resource = buffer.as_ref().expect("invalid buffer").resource.clone();
     let count_buffer_resource = count_buffer
         .as_ref()
@@ -3942,6 +4177,14 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(
     max_count: u32,
 ) {
     let pass = pass.as_ref().expect("invalid render pass");
+    if !valid_count_offset(
+        pass,
+        count_buffer_offset,
+        "wgpuRenderPassEncoderMultiDrawIndexedIndirectCount",
+    ) {
+        return;
+    }
+
     let buffer_resource = buffer.as_ref().expect("invalid buffer").resource.clone();
     let count_buffer_resource = count_buffer
         .as_ref()
