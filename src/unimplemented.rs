@@ -111,7 +111,7 @@ pub extern "C" fn wgpuInstanceGetWGSLLanguageFeatures(
 pub extern "C" fn wgpuInstanceHasWGSLLanguageFeature(
     _instance: native::WGPUInstance,
     _feature: native::WGPUWGSLLanguageFeatureName,
-) -> bool {
+) -> native::WGPUBool {
     unimplemented!();
 }
 

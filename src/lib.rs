@@ -2608,7 +2608,7 @@ pub unsafe extern "C" fn wgpuDeviceGetFeatures(
 #[no_mangle]
 pub unsafe extern "C" fn wgpuDeviceStartGraphicsDebuggerCapture(
     device: native::WGPUDevice,
-) -> bool {
+) -> native::WGPUBool {
     let (device_id, context) = {
         let device = device.as_ref().expect("invalid device");
         (device.id, &device.context)
@@ -2616,7 +2616,7 @@ pub unsafe extern "C" fn wgpuDeviceStartGraphicsDebuggerCapture(
 
     // FIXME: wgpu-hal's start_graphics_debugger_capture returns a bool, but wgpu's doesn't
     context.device_start_graphics_debugger_capture(device_id);
-    true
+    1
 }
 
 #[no_mangle]
@@ -4488,15 +4488,15 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
 #[no_mangle]
 pub unsafe extern "C" fn wgpuDevicePoll(
     device: native::WGPUDevice,
-    wait: bool,
+    wait: native::WGPUBool,
     submission_index: Option<&native::WGPUSubmissionIndex>,
-) -> bool {
+) -> native::WGPUBool {
     let (device_id, context) = {
         let device = device.as_ref().expect("invalid device");
         (device.id, &device.context)
     };
 
-    let maintain = match wait {
+    let maintain = match wait != 0 {
         true => match submission_index {
             Some(&index) => wgt::PollType::Wait {
                 submission_index: Some(index),
@@ -4508,8 +4508,8 @@ pub unsafe extern "C" fn wgpuDevicePoll(
     };
 
     match context.device_poll(device_id, maintain) {
-        Ok(wgt::PollStatus::QueueEmpty) => true,
-        Ok(_) => false,
+        Ok(wgt::PollStatus::QueueEmpty) => 1,
+        Ok(_) => 0,
         Err(cause) => {
             handle_error_fatal(cause, "wgpuDevicePoll");
         }
