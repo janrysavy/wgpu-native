@@ -207,8 +207,8 @@ int main(int argc, char *argv[]) {
                      });
   wgpuDevicePoll(device, true, NULL);
 
-  uint32_t *buf =
-      (uint32_t *)wgpuBufferGetMappedRange(staging_buffer, 0, numbers_size);
+  const uint32_t *buf =
+      (const uint32_t *)wgpuBufferGetConstMappedRange(staging_buffer, 0, numbers_size);
   assert(buf);
 
   printf("times: [%d, %d, %d, %d]\n", buf[0], buf[1], buf[2], buf[3]);

@@ -41,6 +41,8 @@ typedef enum WGPUNativeSType
     WGPUSType_SamplerDescriptorExtras = 0x0003000B,
     /** Identifies @ref WGPUSurfaceSourceOhosNativeWindow. */
     WGPUSType_SurfaceSourceOhosNativeWindow = 0x0003000C,
+    /** Identifies @ref WGPUDeviceMemoryHintExtras. */
+    WGPUSType_DeviceMemoryHintExtras = 0x0003F001,
     WGPUNativeSType_Force32 = 0x7FFFFFFF
 } WGPUNativeSType;
 
@@ -1189,8 +1191,8 @@ typedef enum WGPUMemoryHints
     WGPUMemoryHints_MemoryUsage = 0x00000002,
     /**
      * Choose the suballocated memory block size range explicitly via
-     * @ref WGPUDeviceExtras::suballocatedDeviceMemoryBlockSizeStart and
-     * @ref WGPUDeviceExtras::suballocatedDeviceMemoryBlockSizeEnd.
+     * @ref WGPUDeviceMemoryHintExtras::suballocatedDeviceMemoryBlockSizeStart and
+     * @ref WGPUDeviceMemoryHintExtras::suballocatedDeviceMemoryBlockSizeEnd.
      */
     WGPUMemoryHints_Manual = 0x00000003,
     WGPUMemoryHints_Force32 = 0x7FFFFFFF
@@ -1207,6 +1209,12 @@ typedef struct WGPUDeviceExtras
      * An empty/undefined string view disables tracing.
      */
     WGPUStringView tracePath;
+} WGPUDeviceExtras;
+
+/** Chained in @ref WGPUDeviceDescriptor to select memory allocator hints. */
+typedef struct WGPUDeviceMemoryHintExtras
+{
+    WGPUChainedStruct chain;
     /**
      * Hints to the backend memory allocator.
      * Zero-initialized yields @ref WGPUMemoryHints_Undefined (Performance).
@@ -1218,14 +1226,14 @@ typedef struct WGPUDeviceExtras
      *
      * After running out of space in existing blocks, the backend may grow
      * subsequent block sizes up to
-     * @ref WGPUDeviceExtras::suballocatedDeviceMemoryBlockSizeEnd. This does
+     * @ref WGPUDeviceMemoryHintExtras::suballocatedDeviceMemoryBlockSizeEnd. This does
      * not limit resource sizes: a resource that does not fit is typically
      * placed in a dedicated memory block.
      */
     uint64_t suballocatedDeviceMemoryBlockSizeStart;
-    /** See @ref WGPUDeviceExtras::suballocatedDeviceMemoryBlockSizeStart. */
+    /** See @ref WGPUDeviceMemoryHintExtras::suballocatedDeviceMemoryBlockSizeStart. */
     uint64_t suballocatedDeviceMemoryBlockSizeEnd;
-} WGPUDeviceExtras;
+} WGPUDeviceMemoryHintExtras;
 
 typedef struct WGPUNativeLimits
 {
@@ -1305,6 +1313,13 @@ typedef struct WGPUShaderModuleDescriptorSpirV
     uint32_t const *source;
 } WGPUShaderModuleDescriptorSpirV;
 
+/**
+ * Snapshot of wrapper resources of a single type, per instance. numAllocated
+ * and numKeptFromUser are live resources. numReleasedFromUser is the difference
+ * between peak and live counts. elementSize is the size of one resource handle.
+ * AddRef and repeated queries for the same default queue do not allocate another
+ * logical resource. Core-internal references are outside these counters.
+ */
 typedef struct WGPURegistryReport
 {
     size_t numAllocated;
@@ -1532,6 +1547,7 @@ extern "C"
     void wgpuGenerateReport(WGPUInstance instance, WGPUGlobalReport *report);
     size_t wgpuInstanceEnumerateAdapters(WGPUInstance instance, WGPU_NULLABLE WGPUInstanceEnumerateAdapterOptions const *options, WGPUAdapter *adapters);
 
+    /** Returns zero on submission failure. */
     WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, size_t commandCount, WGPUCommandBuffer const *commands);
     float wgpuQueueGetTimestampPeriod(WGPUQueue queue);
 

@@ -5,6 +5,52 @@
 This is a native WebGPU implementation in Rust, based on [wgpu-core](https://github.com/gfx-rs/wgpu).
 The bindings are based on the WebGPU-native header found at `ffi/webgpu-headers/webgpu.h` and wgpu-native specific items in `ffi/wgpu.h`
 
+## Windows v31 fork
+
+This branch pins wgpu-core, wgpu-types, wgpu-hal and Naga to 31.0.1.
+It retains the v29.0.1.1 standard header and the released layout of
+WGPUDeviceExtras. Rebuild consumers of the unreleased trunk layout. Chain
+WGPUDeviceMemoryHintExtras separately for memory hints. The extension tag
+0x0003F001 is local to this fork. API tracing remains disabled.
+
+Set WGPU_NATIVE_VERSION to v31.0.1.1 before a release build. This is the
+fork's ABI version. Initialize the webgpu-headers submodule before building.
+For example, in a Visual Studio x64 developer prompt with libclang available,
+run the following commands at the repository root.
+
+~~~bat
+set WGPU_NATIVE_VERSION=v31.0.1.1
+cargo build --locked --release --lib
+cl /nologo /std:c17 /W3 /WX /Iffi /Iffi\webgpu-headers tests\windows_contract.c /Fotarget\release\contract.obj /Fetarget\release\contract.exe /link target\release\wgpu_native.dll.lib user32.lib
+target\release\contract.exe
+~~~
+
+The Windows test uses D3D12 and a hidden window. It checks guarded descriptor
+layout, real queue work, partial remaps, cancellation during callbacks, scope
+errors, repeated surface acquisition, device release and report counts.
+Select D3D12 with forceFallbackAdapter enabled to exercise Windows software
+rendering. Check for a CPU adapter before relying on this route. The Win32
+graphics pipeline requires pointer-sized alignment of D3D12 subobjects in
+wgpu-hal 31.0.1. The stock dependency assumes eight bytes on both targets.
+
+### Behavior and limits
+
+- C handles retain typed core resources. Report counts describe live logical
+  resources and peak usage per instance. See WGPURegistryReport in ffi/wgpu.h.
+- A failed wgpuQueueSubmitForIndex returns zero. Device scopes use the core
+  per-thread stack. The existing native poll and callback model remains in
+  use. Future waiting and the other stubs in src/unimplemented.rs are outside
+  this port.
+- Returned mapped pointers refer to aligned host storage until unmap, destroy
+  or release. Writable ranges commit on unmap. Use GetConstMappedRange for
+  readback. Overlapping ranges involving a writable pointer fail. Standard
+  MAP_WRITE buffers retain a CPU mirror up to the highest mapped byte, so
+  partial updates preserve prior content without reading write-only memory.
+  MappablePrimaryBuffers is unavailable because GPU writes would invalidate
+  that mirror. Copies add memory and bandwidth costs.
+- The release checks target Windows. Metal, mobile, Linux and browser
+  execution require separate validation.
+
 # Bindings
 
 > [!NOTE]
