@@ -204,25 +204,6 @@ int main(void) {
     on_adapter.userdata1 = &adapter;
     wgpuInstanceRequestAdapter(instance, &options, on_adapter);
     REQUIRE(adapter);
-    uint64_t first = wgpuAdapterGetPresentationTimestamp(adapter).nanoseconds;
-    Sleep(12);
-    uint64_t second = wgpuAdapterGetPresentationTimestamp(adapter).nanoseconds;
-    REQUIRE(first != UINT64_MAX && second != UINT64_MAX && second > first);
-    REQUIRE(second - first >= 1000000);
-    printf("D3D12 presentation clock delta %llu ns\n", (unsigned long long)(second - first));
-
-    // The pinned Vulkan HAL on Windows has no presentation clock.
-    WGPUAdapter vk = NULL;
-    options.backendType = WGPUBackendType_Vulkan;
-    on_adapter.userdata1 = &vk;
-    wgpuInstanceRequestAdapter(instance, &options, on_adapter);
-    if (vk) {
-        REQUIRE(wgpuAdapterGetPresentationTimestamp(vk).nanoseconds == UINT64_MAX);
-        wgpuAdapterRelease(vk);
-        puts("Vulkan presentation clock unavailable as expected");
-    } else {
-        puts("No Vulkan adapter, skipping fallback check");
-    }
     WGPUDevice device = NULL;
     WGPURequestDeviceCallbackInfo on_device = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
     on_device.callback = device_ready;

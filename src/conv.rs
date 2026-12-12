@@ -473,7 +473,6 @@ pub(crate) unsafe fn map_device_descriptor<'a>(
     des: &native::WGPUDeviceDescriptor,
     base_limits: wgt::Limits,
     extras: Option<&native::WGPUDeviceMemoryHintExtras>,
-    experimental: Option<&native::WGPUExperimentalFeatures>,
 ) -> Result<
     (
         wgt::DeviceDescriptor<wgc::Label<'a>>,
@@ -481,30 +480,25 @@ pub(crate) unsafe fn map_device_descriptor<'a>(
     ),
     native::WGPUFeatureName,
 > {
-    let required_features =
-        map_features(make_slice(des.requiredFeatures, des.requiredFeatureCount))?;
-    let mut required_limits = match des.requiredLimits.as_ref() {
-        Some(limits) => follow_chain!(map_required_limits((limits, base_limits),
-            WGPUSType_NativeLimits => native::WGPUNativeLimits)),
-        None => base_limits,
-    };
-    if required_features.contains(wgt::Features::EXPERIMENTAL_MESH_SHADER) {
-        required_limits = required_limits.using_recommended_minimum_mesh_shader_values();
-    }
-    let experimental_features = if experimental.is_some_and(|ext| ext.enabled != 0) {
-        // SAFETY: the C caller explicitly accepts the same safety contract.
-        unsafe { wgt::ExperimentalFeatures::enabled() }
-    } else {
-        wgt::ExperimentalFeatures::disabled()
-    };
     Ok((
         wgt::DeviceDescriptor {
             label: string_view_into_label(des.label),
             default_queue: wgt::QueueDescriptor {
                 label: string_view_into_label(des.defaultQueue.label),
             },
-            required_features,
-            required_limits,
+            required_features: map_features(make_slice(
+                des.requiredFeatures,
+                des.requiredFeatureCount,
+            ))?,
+            required_limits: match unsafe { des.requiredLimits.as_ref() } {
+                Some(required_limits) => unsafe {
+                    follow_chain!(
+                        map_required_limits((required_limits, base_limits),
+                        WGPUSType_NativeLimits => native::WGPUNativeLimits)
+                    )
+                },
+                None => base_limits,
+            },
             memory_hints: match extras {
                 Some(extras) => match extras.memoryHints {
                     native::WGPUMemoryHints_MemoryUsage => wgt::MemoryHints::MemoryUsage,
@@ -518,7 +512,7 @@ pub(crate) unsafe fn map_device_descriptor<'a>(
                 None => Default::default(),
             },
             trace: Default::default(),
-            experimental_features,
+            experimental_features: wgt::ExperimentalFeatures::disabled(),
         },
         match des.uncapturedErrorCallbackInfo.callback {
             None => None,
@@ -1366,9 +1360,9 @@ pub fn features_to_native(features: wgt::Features) -> Vec<native::WGPUFeatureNam
     // if features.contains(wgt::Features::UNIFORM_BUFFER_BINDING_ARRAYS) {
     //     temp.push(native::WGPUNativeFeature_UniformBufferBindingArrays);
     // }
-    if features.contains(wgt::Features::EXPERIMENTAL_MESH_SHADER) {
-        temp.push(native::WGPUNativeFeature_ExperimentalMeshShader);
-    }
+    // if features.contains(wgt::Features::EXPERIMENTAL_MESH_SHADER) {
+    //     temp.push(native::WGPUNativeFeature_MeshShader);
+    // }
     // if features.contains(wgt::Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN) {
     //     temp.push(native::WGPUNativeFeature_RayHitVertexReturn);
     // }
@@ -1490,7 +1484,7 @@ pub fn map_feature(feature: native::WGPUFeatureName) -> Option<wgt::Features> {
         native::WGPUNativeFeature_TextureInt64Atomic => Some(Features::TEXTURE_INT64_ATOMIC),
         // TODO: requires wgpu.h api change
         // native::WGPUNativeFeature_UniformBufferBindingArrays => Some(Features::UNIFORM_BUFFER_BINDING_ARRAYS),
-        native::WGPUNativeFeature_ExperimentalMeshShader => Some(Features::EXPERIMENTAL_MESH_SHADER),
+        // native::WGPUNativeFeature_MeshShader => Some(Features::EXPERIMENTAL_MESH_SHADER),
         // native::WGPUNativeFeature_RayHitVertexReturn => Some(Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN),
         // native::WGPUNativeFeature_MeshShaderMultiview => Some(Features::EXPERIMENTAL_MESH_SHADER_MULTIVIEW),
         // native::WGPUNativeFeature_ExtendedAccelerationStructureVertexFormats => Some(Features::EXTENDED_ACCELERATION_STRUCTURE_VERTEX_FORMATS),
@@ -1733,8 +1727,9 @@ pub fn map_bind_group_layout_entry(
         ty,
         binding: entry.binding,
         visibility: wgt::ShaderStages::from_bits(wgt::ShaderStagesBits([
-            entry.visibility as u32,
-            (entry.visibility >> 32) as u32,
+            u32::try_from(entry.visibility)
+                .expect("invalid visibility for bind group layout entry"),
+            0,
         ]))
         .expect("invalid visibility for bind group layout entry"),
         count: extras.and_then(|v| NonZeroU32::new(v.count)),
